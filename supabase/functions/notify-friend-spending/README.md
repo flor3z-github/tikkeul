@@ -16,6 +16,10 @@ supabase secrets set \
   VAPID_PRIVATE_KEY=<개인키> \
   VAPID_SUBJECT=mailto:lie9730@gmail.com
 
+# 2-1) 웹훅 공유 시크릿 (notify-friend-spending, notify-dm-message 공통)
+#      `openssl rand -hex 32` 등으로 만든 값. 아래 웹훅 헤더에도 같은 값을 넣음.
+supabase secrets set PUSH_WEBHOOK_SECRET=<임의의 긴 값>
+
 # 3) 함수 배포 (--no-verify-jwt: webhook은 JWT 없이 호출됨)
 supabase functions deploy notify-friend-spending --no-verify-jwt
 ```
@@ -33,7 +37,7 @@ supabase functions deploy notify-friend-spending --no-verify-jwt
    - **Type**: `Supabase Edge Functions`
    - **Edge Function**: `notify-friend-spending`
    - **HTTP Method**: `POST`
-   - **Headers**: 기본값 유지
+   - **Headers**: 기본값(`Content-type`) 유지 + `x-webhook-secret: <PUSH_WEBHOOK_SECRET과 같은 값>` 추가
    - **HTTP Params**: 비워둠
 3. **Confirm**
 
@@ -54,6 +58,11 @@ supabase functions deploy notify-friend-spending --no-verify-jwt
   브라우저가 구독할 때 사용한 `NEXT_PUBLIC_VAPID_PUBLIC_KEY`와 Edge Function이
   서명에 쓰는 `VAPID_PUBLIC_KEY`/`VAPID_PRIVATE_KEY`가 다른 키 쌍이면 발생.
   같은 쌍으로 통일하고, 구독을 한 번 off → on 해서 새 endpoint 발급.
+- **응답 401 `unauthorized`**: 웹훅의 `x-webhook-secret` 헤더가 없거나
+  `PUSH_WEBHOOK_SECRET`과 다름. 두 값을 같게 맞춤.
+- **응답 500 `server misconfigured`**: `PUSH_WEBHOOK_SECRET` 시크릿이 없음.
+- **로그에 `stale_event` / `tx_not_found`**: 정상. 10분이 지난 이벤트 재전송이거나
+  이미 없는 행이라 알림을 보내지 않음.
 - **로그에 `vapid not configured`**: secrets 미설정. `supabase secrets list`로
   확인 후 재배포.
 - **로그에 `skip soft-deleted`**: 정상. 삭제 트랜잭션은 알림 안 보냄.
