@@ -12,6 +12,7 @@
 //
 // Required secrets:
 //   supabase secrets set \
+//     PUSH_WEBHOOK_SECRET=... \
 //     VAPID_PUBLIC_KEY=... \
 //     VAPID_PRIVATE_KEY=... \
 //     VAPID_SUBJECT=mailto:lie9730@gmail.com
@@ -58,11 +59,41 @@ if (VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY && VAPID_SUBJECT) {
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 
+// Caller authentication. The Database Webhook must send this value in the
+// `x-webhook-secret` header. Without it anyone who knows the function URL
+// could POST a forged payload and push notifications to arbitrary users.
+const WEBHOOK_SECRET = Deno.env.get("PUSH_WEBHOOK_SECRET") ?? "";
+// Only rows inserted within this window can trigger a push, so an old row id
+// cannot be replayed to re-send a notification later.
+const MAX_EVENT_AGE_MS = 10 * 60 * 1000;
+
+function timingSafeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  let diff = ab.length ^ bb.length;
+  const len = Math.max(ab.length, bb.length);
+  for (let i = 0; i < len; i++) diff |= (ab[i] ?? 0) ^ (bb[i] ?? 0);
+  return diff === 0;
+}
+
 function ok(body = "ok"): Response {
   return new Response(body, { status: 200 });
 }
 
 Deno.serve(async (req: Request) => {
+  if (!WEBHOOK_SECRET) {
+    console.error("PUSH_WEBHOOK_SECRET is not configured");
+    return new Response("server misconfigured", { status: 500 });
+  }
+  if (req.method !== "POST") {
+    return new Response("method not allowed", { status: 405 });
+  }
+  if (!timingSafeEqual(req.headers.get("x-webhook-secret") ?? "", WEBHOOK_SECRET)) {
+    console.warn(JSON.stringify({ skip: "unauthorized" }));
+    return new Response("unauthorized", { status: 401 });
+  }
+
   if (!VAPID_PUBLIC_KEY || !VAPID_PRIVATE_KEY || !VAPID_SUBJECT) {
     console.error("VAPID env vars are not configured");
     return ok("vapid not configured");
@@ -79,28 +110,51 @@ Deno.serve(async (req: Request) => {
     return ok("invalid json");
   }
 
-  // Guard: only INSERT, only transactions, only live rows. A soft-delete or
-  // update event must never trigger a notification. Private transactions are
-  // hidden from friends end-to-end — also skip the push.
   if (payload.type !== "INSERT") return ok("skip non-insert");
   if (payload.table !== "transactions") return ok("skip non-transactions");
-  if (payload.record?.deleted_at) return ok("skip soft-deleted");
-  const visibility = payload.record?.visibility ?? "all";
-  const txId = payload.record?.id ?? null;
-  if (visibility === "private") {
-    console.log(JSON.stringify({ tx: txId, sender: payload.record?.user_id ?? null, skip: "private" }));
-    return ok("skip private");
-  }
-
-  const senderId = payload.record.user_id;
-  if (!senderId) {
-    console.log(JSON.stringify({ tx: txId, skip: "no_user_id" }));
-    return ok("skip no user_id");
-  }
+  const payloadTxId = payload.record?.id;
+  if (!payloadTxId) return ok("skip no id");
 
   const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
     auth: { persistSession: false },
   });
+
+  // Never trust the payload body: re-read the row from the database and use
+  // only the stored values (sender, visibility, deleted_at, spent_at).
+  const { data: tx, error: txError } = await supabase
+    .from("transactions")
+    .select("id, user_id, visibility, deleted_at, spent_at, created_at")
+    .eq("id", payloadTxId)
+    .maybeSingle<Pick<TransactionRow, "id" | "user_id" | "visibility" | "deleted_at" | "spent_at" | "created_at">>();
+  if (txError) {
+    console.error("transactions query failed", txError);
+    return ok("tx error");
+  }
+  if (!tx) {
+    console.log(JSON.stringify({ tx: payloadTxId, skip: "tx_not_found" }));
+    return ok("skip tx not found");
+  }
+  const createdMs = Date.parse(tx.created_at);
+  if (!Number.isFinite(createdMs) || Date.now() - createdMs > MAX_EVENT_AGE_MS) {
+    console.log(JSON.stringify({ tx: tx.id, skip: "stale_event" }));
+    return ok("skip stale event");
+  }
+
+  // Guard: only live rows. A soft-delete must never trigger a notification.
+  // Private transactions are hidden from friends end-to-end — also skip.
+  if (tx.deleted_at) return ok("skip soft-deleted");
+  const visibility = tx.visibility ?? "all";
+  const txId = tx.id;
+  if (visibility === "private") {
+    console.log(JSON.stringify({ tx: txId, sender: tx.user_id ?? null, skip: "private" }));
+    return ok("skip private");
+  }
+
+  const senderId = tx.user_id;
+  if (!senderId) {
+    console.log(JSON.stringify({ tx: txId, skip: "no_user_id" }));
+    return ok("skip no user_id");
+  }
 
   // Friendships row direction: owner_id = data owner (sender),
   // viewer_id = who can see the data (recipients of the notification).
@@ -126,7 +180,7 @@ Deno.serve(async (req: Request) => {
     const { data: tvg, error: tvgError } = await supabase
       .from("transaction_visibility_groups")
       .select("group_id")
-      .eq("transaction_id", payload.record.id);
+      .eq("transaction_id", txId);
     if (tvgError) {
       console.error("tvg query failed", tvgError);
       return ok("tvg error");
@@ -195,13 +249,13 @@ Deno.serve(async (req: Request) => {
   // notification lands the recipient on the exact day cell + scrolls to the
   // transaction row. Safe against time zones because spent_at is a plain
   // date-ish value the client wrote (no offset gymnastics on this side).
-  const spentAt = payload.record.spent_at ?? "";
+  const spentAt = tx.spent_at ?? "";
   const dayIso = spentAt.slice(0, 10);
   const ymIso = spentAt.slice(0, 7);
   const focusParams = new URLSearchParams({ viewing: senderId });
   if (/^\d{4}-\d{2}$/.test(ymIso)) focusParams.set("ym", ymIso);
   if (/^\d{4}-\d{2}-\d{2}$/.test(dayIso)) focusParams.set("day", dayIso);
-  if (payload.record.id) focusParams.set("focus", payload.record.id);
+  focusParams.set("focus", txId);
 
   // iOS Safari Web Push always appends a "from <manifest.name>" line, so
   // keeping title="티끌" produced visible duplication. Put the sender's

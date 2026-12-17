@@ -19,8 +19,8 @@
 // Deploy:
 //   supabase functions deploy notify-dm-message --no-verify-jwt
 //
-// Requires the same VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY / VAPID_SUBJECT env
-// vars as notify-friend-spending.
+// Requires the same PUSH_WEBHOOK_SECRET / VAPID_PUBLIC_KEY /
+// VAPID_PRIVATE_KEY / VAPID_SUBJECT env vars as notify-friend-spending.
 
 // @ts-expect-error - Deno-style JSR import resolved at deploy time.
 import { createClient } from "jsr:@supabase/supabase-js@2";
@@ -61,6 +61,24 @@ const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SUPABASE_SERVICE_ROLE_KEY =
   Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 
+// Caller authentication. The Database Webhook must send this value in the
+// `x-webhook-secret` header. Without it anyone who knows the function URL
+// could POST a forged payload and push arbitrary text to any user.
+const WEBHOOK_SECRET = Deno.env.get("PUSH_WEBHOOK_SECRET") ?? "";
+// Only messages inserted within this window can trigger a push, so an old
+// message id cannot be replayed to re-send a notification later.
+const MAX_EVENT_AGE_MS = 10 * 60 * 1000;
+
+function timingSafeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  let diff = ab.length ^ bb.length;
+  const len = Math.max(ab.length, bb.length);
+  for (let i = 0; i < len; i++) diff |= (ab[i] ?? 0) ^ (bb[i] ?? 0);
+  return diff === 0;
+}
+
 // Matches strings composed only of emoji code points (with the variation
 // selectors and zero-width joiners that compose multi-codepoint emoji). The
 // dashboard reuses the same predicate for chunky rendering — keep the two in
@@ -73,6 +91,18 @@ function ok(body = "ok"): Response {
 }
 
 Deno.serve(async (req: Request) => {
+  if (!WEBHOOK_SECRET) {
+    console.error("PUSH_WEBHOOK_SECRET is not configured");
+    return new Response("server misconfigured", { status: 500 });
+  }
+  if (req.method !== "POST") {
+    return new Response("method not allowed", { status: 405 });
+  }
+  if (!timingSafeEqual(req.headers.get("x-webhook-secret") ?? "", WEBHOOK_SECRET)) {
+    console.warn(JSON.stringify({ skip: "unauthorized" }));
+    return new Response("unauthorized", { status: 401 });
+  }
+
   if (!VAPID_PUBLIC_KEY || !VAPID_PRIVATE_KEY || !VAPID_SUBJECT) {
     console.error("VAPID env vars are not configured");
     return ok("vapid not configured");
@@ -91,18 +121,40 @@ Deno.serve(async (req: Request) => {
 
   if (payload.type !== "INSERT") return ok("skip non-insert");
   if (payload.table !== "dm_messages") return ok("skip unrelated table");
-
-  const record = payload.record;
-  const { thread_id, sender_id, content } = record;
-  const msgId = record?.id ?? null;
-  if (!thread_id || !sender_id || !content) {
-    console.log(JSON.stringify({ msg: msgId, thread: thread_id ?? null, sender: sender_id ?? null, skip: "missing_fields" }));
-    return ok("skip missing fields");
-  }
+  const payloadMsgId = payload.record?.id;
+  if (!payloadMsgId) return ok("skip no id");
 
   const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
     auth: { persistSession: false },
   });
+
+  // Never trust the payload body: re-read the message from the database and
+  // use only the stored thread, sender and content.
+  const { data: record, error: msgError } = await supabase
+    .from("dm_messages")
+    .select("id, thread_id, sender_id, content, created_at")
+    .eq("id", payloadMsgId)
+    .maybeSingle<Pick<DmMessageRow, "id" | "thread_id" | "sender_id" | "content" | "created_at">>();
+  if (msgError) {
+    console.error("dm_messages query failed", msgError);
+    return ok("message error");
+  }
+  if (!record) {
+    console.log(JSON.stringify({ msg: payloadMsgId, skip: "message_not_found" }));
+    return ok("skip message not found");
+  }
+  const createdMs = Date.parse(record.created_at);
+  if (!Number.isFinite(createdMs) || Date.now() - createdMs > MAX_EVENT_AGE_MS) {
+    console.log(JSON.stringify({ msg: record.id, skip: "stale_event" }));
+    return ok("skip stale event");
+  }
+
+  const { thread_id, sender_id, content } = record;
+  const msgId = record.id;
+  if (!thread_id || !sender_id || !content) {
+    console.log(JSON.stringify({ msg: msgId, thread: thread_id ?? null, sender: sender_id ?? null, skip: "missing_fields" }));
+    return ok("skip missing fields");
+  }
 
   // Resolve recipient = the non-sender member of the thread.
   const { data: thread, error: threadError } = await supabase
