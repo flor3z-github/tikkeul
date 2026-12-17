@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Design-sync helper scripts (CommonJS tooling, not app code).
+    ".design-sync/**",
   ]),
 ]);
 
