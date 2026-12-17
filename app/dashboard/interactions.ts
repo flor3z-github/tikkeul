@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
 import { createClient } from "@/lib/supabase/server";
+import { dmErrorMessage } from "@/lib/utils/dm-error";
 
 export type InteractionActionResult =
   | { ok: true; skipped?: boolean; removed?: boolean }
@@ -68,7 +69,9 @@ export async function sendReactionMessageAction(
   if (threadError || !threadId) {
     return {
       ok: false,
-      error: threadError?.message ?? "DM 스레드를 만들지 못했어요.",
+      error: threadError
+        ? dmErrorMessage(threadError)
+        : "DM 스레드를 만들지 못했어요.",
     };
   }
 
@@ -114,7 +117,7 @@ export async function sendReactionMessageAction(
     content: trimmedEmoji,
     quoted_transaction_id: transactionId,
   });
-  if (insertError) return { ok: false, error: insertError.message };
+  if (insertError) return { ok: false, error: dmErrorMessage(insertError) };
 
   revalidatePath(`/dm/${txRow.user_id}`);
   revalidatePath("/dashboard");
@@ -166,7 +169,9 @@ export async function sendCommentMessageAction(
   if (threadError || !threadId) {
     return {
       ok: false,
-      error: threadError?.message ?? "DM 스레드를 만들지 못했어요.",
+      error: threadError
+        ? dmErrorMessage(threadError)
+        : "DM 스레드를 만들지 못했어요.",
     };
   }
 
@@ -176,7 +181,7 @@ export async function sendCommentMessageAction(
     content: trimmed,
     quoted_transaction_id: transactionId,
   });
-  if (insertError) return { ok: false, error: insertError.message };
+  if (insertError) return { ok: false, error: dmErrorMessage(insertError) };
 
   revalidatePath(`/dm/${txRow.user_id}`);
   revalidatePath("/dashboard");
