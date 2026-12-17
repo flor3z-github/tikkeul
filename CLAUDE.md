@@ -58,6 +58,15 @@ Later migrations layer in fixed expenses (`0005`–`0014`, `0021`, `0024`–`003
 
 `lib/supabase/database.types.ts` is hand-written. Replace it with `supabase gen types` output if the schema grows further.
 
+## Branches & environments
+
+- `main` = production (Vercel production deploy, production Supabase project). `develop` = staging: its Vercel preview is the place to check a change before it reaches `main`.
+- Work on `feature/*` (or `fix/*`) branched from `develop`, PR into `develop`. Only `develop` or `hotfix/*` PRs go into `main`.
+- New migrations land on `develop` first and are applied to the development Supabase project before they are merged to `main`.
+- `.github/workflows/ci.yml` runs lint, `test:run`, `test:utc` and build on pushes and PRs to `develop`/`main`.
+- Vercel CI runs the `turbo.json` tasks tagged `ci` (`lint`, `test:run`, `test:utc`) on every push, once it is enabled for the repository (`vercel ci enable`). Build is left to the Vercel deployment and GitHub Actions. Vercel CI provides Node.js 24 and the Hobby plan includes 200 CPU minutes per month.
+- The two push functions (`notify-friend-spending`, `notify-dm-message`) run with `verify_jwt = false` (see `supabase/config.toml`); they are called by Database Webhooks, which are configured in the dashboard per project and are not in migrations.
+
 ## Architecture
 
 ### Auth & routing

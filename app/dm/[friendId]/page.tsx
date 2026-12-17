@@ -33,18 +33,24 @@ export default async function DmThreadPage({
   if (!user) redirect("/login");
   if (friendId === user.id) notFound();
 
-  // Confirm a friendship exists in either direction. The RPC below also
-  // re-checks this but failing here lets us render a clean notFound rather
-  // than a Postgres exception page.
-  const { data: friendship } = await supabase
+  // Confirm the friendship exists in BOTH directions. Pairing always creates
+  // both rows and unfriending deletes both, so a missing row means one side
+  // removed the friendship. The RPC below and the dm_messages INSERT policy
+  // apply the same both-ways rule; failing here lets us render a clean
+  // notFound rather than a Postgres exception page.
+  const { data: friendshipRows } = await supabase
     .from("friendships")
     .select("owner_id, viewer_id")
     .or(
       `and(owner_id.eq.${user.id},viewer_id.eq.${friendId}),and(owner_id.eq.${friendId},viewer_id.eq.${user.id})`,
-    )
-    .limit(1)
-    .maybeSingle();
-  if (!friendship) notFound();
+    );
+  const hasOutbound = (friendshipRows ?? []).some(
+    (row) => row.owner_id === user.id && row.viewer_id === friendId,
+  );
+  const hasInbound = (friendshipRows ?? []).some(
+    (row) => row.owner_id === friendId && row.viewer_id === user.id,
+  );
+  if (!hasOutbound || !hasInbound) notFound();
 
   // Resolve / create the canonical thread atomically.
   const { data: threadId, error: threadError } = await supabase.rpc(

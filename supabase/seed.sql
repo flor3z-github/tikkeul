@@ -1,0 +1,3 @@
+-- Seed for local `supabase db reset` and the development project.
+-- Shared reference data (categories, subscription plans, holidays) already comes from migrations.
+-- Keep this file free of real user data and secrets.
