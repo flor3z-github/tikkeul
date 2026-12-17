@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
 import { createClient } from "@/lib/supabase/server";
+import { dmErrorMessage } from "@/lib/utils/dm-error";
 
 export type DmActionResult = { ok: true } | { ok: false; error: string };
 
@@ -15,8 +16,9 @@ const UUID_RE =
 // Send a message in a DM thread. The thread must already exist — the page
 // resolves (or creates) it via the get_or_create_dm_thread RPC, which is the
 // only path that can create a thread. RLS additionally gates the insert: the
-// caller must be a thread member, and any quoted_transaction_id must point at
-// a live transaction the caller can SELECT.
+// caller must be a thread member, the two members must still be friends in
+// both directions, and any quoted_transaction_id must point at a live
+// transaction the caller can SELECT.
 //
 // The caller provides a client-generated UUID as `messageId` so the optimistic
 // row rendered in the client can be deduped against the realtime arrival by
@@ -94,8 +96,11 @@ export async function sendMessageAction(
   };
   if (messageId) insertRow.id = messageId;
 
+  // RLS also requires a live friendship in both directions (see
+  // 20261217140500_friendship_dm_permissions.sql); dmErrorMessage turns that
+  // rejection into a readable message.
   const { error } = await supabase.from("dm_messages").insert(insertRow);
-  if (error) return { ok: false, error: error.message };
+  if (error) return { ok: false, error: dmErrorMessage(error) };
 
   revalidatePath(`/dm/${friendId}`);
   return { ok: true };
