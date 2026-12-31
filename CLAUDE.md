@@ -65,6 +65,7 @@ Later migrations layer in fixed expenses (`0005`–`0014`, `0021`, `0024`–`003
 - New migrations land on `develop` first and are applied to the development Supabase project before they are merged to `main`.
 - `.github/workflows/ci.yml` runs lint, `test:run`, `test:utc` and build on pushes and PRs to `develop`/`main`.
 - Vercel CI runs the `turbo.json` tasks tagged `ci` (`lint`, `test:run`, `test:utc`) on every push, once it is enabled for the repository (`vercel ci enable`). Build is left to the Vercel deployment and GitHub Actions. Vercel CI provides Node.js 24 and the Hobby plan includes 200 CPU minutes per month.
+- `vercel.json` runs `app/api/keep-alive/route.ts` every 4 hours with Vercel Schedules, so the Free plan Supabase project isn't paused for inactivity. The function is private (no public URL). New schedules are active in production and inactive on preview branches, so the development project can still be paused.
 - The two push functions (`notify-friend-spending`, `notify-dm-message`) run with `verify_jwt = false` (see `supabase/config.toml`); they are called by Database Webhooks, which are configured in the dashboard per project and are not in migrations.
 
 ## Architecture
