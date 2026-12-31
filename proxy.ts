@@ -16,9 +16,10 @@ export const config = {
      * - _next/static, _next/image
      * - favicon.ico
      * - manifest.webmanifest, sw.js, workbox-*, /serwist/* (PWA)
+     * - api/keep-alive (called by Vercel Schedules, never by a signed-in user)
      * - opengraph-image, twitter-image (Next.js auto routes for OG meta)
      * - any path ending in svg/png/jpg/jpeg/gif/webp/woff[2]/ico
      */
-    "/((?!_next/static|_next/image|favicon.ico|manifest.webmanifest|serwist|sw.js|workbox-.*|opengraph-image|twitter-image|.*\\.(?:svg|png|jpg|jpeg|gif|webp|woff2?|ico)$).*)",
+    "/((?!_next/static|_next/image|favicon.ico|manifest.webmanifest|serwist|sw.js|workbox-.*|api/keep-alive|opengraph-image|twitter-image|.*\\.(?:svg|png|jpg|jpeg|gif|webp|woff2?|ico)$).*)",
   ],
 };

@@ -1,0 +1,14 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "app/api/keep-alive/route.ts": {
+      "experimentalTriggers": [{ "type": "schedule/v1beta" }]
+    }
+  },
+  "schedules": {
+    "db-keep-alive": {
+      "schedule": "0 */4 * * *",
+      "function": "api/keep-alive"
+    }
+  }
+}
